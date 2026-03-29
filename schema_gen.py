@@ -1,42 +1,78 @@
 #!/usr/bin/env python3
-"""Generate JSON Schema from example JSON data."""
-import sys, json
+"""schema_gen: Generate random data from schema definitions."""
+import random, string, sys
 
-def infer_schema(obj, required=True):
-    if obj is None: return {'type': 'null'}
-    if isinstance(obj, bool): return {'type': 'boolean'}
-    if isinstance(obj, int): return {'type': 'integer'}
-    if isinstance(obj, float): return {'type': 'number'}
-    if isinstance(obj, str):
-        s = {'type': 'string'}
-        if len(obj) > 0:
-            import re
-            if re.match(r'^\d{4}-\d{2}-\d{2}', obj): s['format'] = 'date-time' if 'T' in obj else 'date'
-            elif re.match(r'^[^@]+@[^@]+\.[^@]+$', obj): s['format'] = 'email'
-            elif re.match(r'^https?://', obj): s['format'] = 'uri'
-        return s
-    if isinstance(obj, list):
-        if not obj: return {'type': 'array', 'items': {}}
-        item_schemas = [infer_schema(item) for item in obj]
-        return {'type': 'array', 'items': item_schemas[0]}
-    if isinstance(obj, dict):
-        props = {}
-        for k, v in obj.items():
-            props[k] = infer_schema(v)
-        schema = {'type': 'object', 'properties': props}
-        if required: schema['required'] = list(obj.keys())
-        return schema
-    return {}
+class Gen:
+    def __init__(self, seed=None):
+        self.rng = random.Random(seed)
 
-def generate(data):
-    schema = {'$schema': 'https://json-schema.org/draft/2020-12/schema'}
-    schema.update(infer_schema(data))
-    return schema
+    def from_schema(self, schema):
+        t = schema.get("type", "any")
+        if t == "integer":
+            lo = schema.get("minimum", -1000)
+            hi = schema.get("maximum", 1000)
+            return self.rng.randint(lo, hi)
+        if t == "number":
+            lo = schema.get("minimum", -1000.0)
+            hi = schema.get("maximum", 1000.0)
+            return round(self.rng.uniform(lo, hi), 4)
+        if t == "string":
+            if "enum" in schema:
+                return self.rng.choice(schema["enum"])
+            n = self.rng.randint(schema.get("minLength", 1), schema.get("maxLength", 20))
+            return "".join(self.rng.choices(string.ascii_lowercase, k=n))
+        if t == "boolean":
+            return self.rng.choice([True, False])
+        if t == "array":
+            n = self.rng.randint(schema.get("minItems", 0), schema.get("maxItems", 5))
+            items_schema = schema.get("items", {"type": "integer"})
+            return [self.from_schema(items_schema) for _ in range(n)]
+        if t == "object":
+            result = {}
+            for key, sub in schema.get("properties", {}).items():
+                result[key] = self.from_schema(sub)
+            return result
+        if t == "null":
+            return None
+        return None
 
-if __name__ == '__main__':
-    if len(sys.argv) > 1 and sys.argv[1] != '-':
-        data = json.load(open(sys.argv[1]))
-    else:
-        data = json.load(sys.stdin)
-    schema = generate(data)
-    print(json.dumps(schema, indent=2))
+    def many(self, schema, n=10):
+        return [self.from_schema(schema) for _ in range(n)]
+
+def test():
+    g = Gen(seed=42)
+    # Integer
+    for _ in range(20):
+        v = g.from_schema({"type": "integer", "minimum": 0, "maximum": 10})
+        assert isinstance(v, int) and 0 <= v <= 10
+    # String
+    s = g.from_schema({"type": "string", "minLength": 5, "maxLength": 5})
+    assert len(s) == 5
+    # Enum
+    for _ in range(10):
+        v = g.from_schema({"type": "string", "enum": ["red", "blue"]})
+        assert v in ("red", "blue")
+    # Object
+    schema = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string"},
+            "age": {"type": "integer", "minimum": 0, "maximum": 100},
+            "active": {"type": "boolean"},
+        }
+    }
+    obj = g.from_schema(schema)
+    assert isinstance(obj["name"], str)
+    assert isinstance(obj["age"], int)
+    assert isinstance(obj["active"], bool)
+    # Array
+    arr = g.from_schema({"type": "array", "items": {"type": "integer"}, "minItems": 3, "maxItems": 3})
+    assert len(arr) == 3
+    # Many
+    items = g.many({"type": "integer"}, n=5)
+    assert len(items) == 5
+    print("All tests passed!")
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "test": test()
+    else: print("Usage: schema_gen.py test")
